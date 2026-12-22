@@ -539,6 +539,7 @@ dialog h2{margin-bottom:16px}
     <label class="btn block" for="lib-file" style="margin-top:12px"><span data-t="newFromFile"></span></label>
     <input type="file" id="lib-file" accept=".csv,.txt,text/csv,text/plain" hidden>
   </div>
+  <button class="btn block" id="lib-backup" data-t="backupAll" style="margin-bottom:16px"></button>
   <ul class="results" id="lib-list"></ul>
   <p class="hint" id="lib-msg"></p>
 </section>
@@ -604,6 +605,7 @@ dialog h2{margin-bottom:16px}
     <p class="hint hidden" id="ed-empty" data-t="emptyList" style="margin-top:10px"></p>
   </div>
   <button class="btn primary block" id="ed-play" data-t="playThisList" style="margin-bottom:12px"></button>
+  <button class="btn block" id="ed-backup" data-t="backupList" style="margin-bottom:12px"></button>
   <div class="center"><button class="link danger" id="ed-delete" data-t="deleteList"></button></div>
 </section>
 
@@ -654,6 +656,7 @@ dialog h2{margin-bottom:16px}
 
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script>
 (() => {
 'use strict';
@@ -737,7 +740,8 @@ const STR = {
     playAgain: "Play again", newMusic: "Change the music", leave: "Leave room",
     settings: "Settings", language: "Language", musicApp: "Open full songs in", close: "Done",
     soundBtn: "Sound on this phone",
-    titleMain: "Song", artistBonus: "Artist (bonus)", lblSong: "Song", lblArtist: "Artist +1", clap: "Applause", pickSongOf: "Pick from the list \u25BE", addSongShort: "+ Add song", playedLine: "Songs played so far: {n}",
+    titleMain: "Song", artistBonus: "Artist (bonus)", lblSong: "Song", lblArtist: "Artist +1", clap: "Applause",
+    backupList: "Download a backup of this list", backupAll: "Download a backup of all lists", backupDone: "Backup saved to Downloads. To restore: New list from a file.", pickSongOf: "Pick from the list \u25BE", addSongShort: "+ Add song", playedLine: "Songs played so far: {n}",
     hintShort: "Year: {y}", noYearShort: "No year",
     play: "Play", stop: "Stop", reveal: "Reveal the answer",
     hintBtn: "Hint: year", hintYear: "Original release year: {y}", hintLoading: "Looking up the year…", noYear: "No year found for this song",
@@ -841,7 +845,8 @@ const STR = {
     playAgain: "משחק נוסף", newMusic: "החלפת מוזיקה", leave: "יציאה מהחדר",
     settings: "הגדרות", language: "שפה", musicApp: "פתיחת שירים מלאים ב:", close: "סיום",
     soundBtn: "צליל בטלפון הזה",
-    titleMain: "שם השיר", artistBonus: "מבצע (בונוס)", lblSong: "שיר", lblArtist: "מבצע +1", clap: "מחיאות כפיים", pickSongOf: "בחרו מהרשימה \u25BE", addSongShort: "+ הוספת שיר", playedLine: "שירים שהושמעו עד עכשיו: {n}",
+    titleMain: "שם השיר", artistBonus: "מבצע (בונוס)", lblSong: "שיר", lblArtist: "מבצע +1", clap: "מחיאות כפיים",
+    backupList: "הורדת גיבוי של הרשימה", backupAll: "הורדת גיבוי של כל הרשימות", backupDone: "הגיבוי נשמר בהורדות. לשחזור: רשימה חדשה מקובץ.", pickSongOf: "בחרו מהרשימה \u25BE", addSongShort: "+ הוספת שיר", playedLine: "שירים שהושמעו עד עכשיו: {n}",
     hintShort: "שנה: {y}", noYearShort: "אין שנה",
     play: "ניגון", stop: "עצירה", reveal: "חשיפת התשובה",
     hintBtn: "רמז: שנה", hintYear: "שנת יציאה מקורית: {y}", hintLoading: "מחפש את השנה…", noYear: "לא נמצאה שנה לשיר הזה",
@@ -914,6 +919,24 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 const me = { pid: LS.get('pid', null), name: LS.get('name', '') };
 if (!me.pid) { me.pid = 'p' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4); LS.set('pid', me.pid); }
+/* Anonymous sign-in: invisible to players (no username, no password). It gives
+   each phone a stable id that the database rules use to decide who may change
+   what. If sign-in isn't switched on in Firebase yet, the game keeps working
+   with its own local id, as before. */
+let authOk = false;
+const authReady = new Promise(resolve => {
+  let done = false;
+  const finish = ok => { if (!done) { done = true; authOk = ok; resolve(ok); } };
+  try {
+    const off = firebase.auth().onAuthStateChanged(async u => {
+      off();
+      if (!u) { try { u = (await firebase.auth().signInAnonymously()).user; } catch (e) { u = null; } }
+      if (u) me.pid = u.uid;
+      finish(!!u);
+    });
+  } catch (e) { finish(false); }
+  setTimeout(() => finish(false), 12000);
+});
 const prefs = {
   lang: LS.get('lang', (navigator.language || '').toLowerCase().startsWith('he') ? 'he' : 'en'),
   app: LS.get('app', 'spotify'),
@@ -1416,6 +1439,7 @@ function requireName() {
 }
 
 async function refreshRejoin() {
+  await authReady;
   const btn = $('#btn-rejoin');
   const last = LS.get('last', null);
   btn.classList.add('hidden');
@@ -1429,6 +1453,7 @@ async function refreshRejoin() {
 async function joinRoom(code) {
   code = String(code || '').replace(/\D/g, '').slice(0, 4);
   if (code.length !== 4) { toast(t('needCode')); return; }
+  await authReady;
   try {
     const hs = await db.ref(`rooms/${code}/hostId`).get();
     if (!hs.exists()) { toast(t('roomNotFound', { code })); return; }
@@ -1768,7 +1793,7 @@ function renderBoard(sel, big) {
     if ((p.score || 0) !== prev) { rank = i + 1; prev = p.score || 0; }
     return `<li class="${p.id === me.pid ? 'me' : ''} ${p.online === false ? 'off' : ''}">
       <span class="rk">${rank}</span><span class="nm">${esc(p.name)}${p.id === room.hostId ? ` <span class="badge">${esc(t('host'))}</span>` : ''}</span>
-      <span class="sc">${p.score || 0}</span></li>`;
+      <span class="sc">${Number(p.score) || 0}</span></li>`;
   }).join('');
 }
 
@@ -2006,6 +2031,7 @@ function renderEnd() {
       : t('tie', { names: winners.map(w => w.name).join(', ') });
   }
   $('#e-bar').classList.toggle('hidden', !canControl());
+  $('#btn-newmusic').classList.toggle('hidden', !S.isHost);
   $('#e-wait').classList.toggle('hidden', canControl());
   if (!S.endRung) { S.endRung = true; ring($('#end-bell')); }
 }
@@ -2020,8 +2046,7 @@ function openSetup(mode) {
   if (mode === 'edit' && S.room) {
     const st = S.room.settings || {};
     S.pl = { id: st.plId, title: st.plTitle, pic: st.plPic, tracks: S.room.tracks || [] };
-    const radio = document.querySelector(`input[name="endmode"][value="${st.endMode || 'songs'}"]`);
-    if (radio) radio.checked = true;
+    setRadio('endmode', st.endMode || 'songs');
     if (st.endMode === 'songs') $('#end-songs').value = st.endValue;
     if (st.endMode === 'time') $('#end-min').value = st.endValue;
     setRadio('gmode', st.mode || 'compete');
@@ -2038,7 +2063,7 @@ function openSetup(mode) {
 }
 
 function setRadio(name, val) {
-  const el = document.querySelector(`input[name="${name}"][value="${val}"]`);
+  const el = Array.from(document.querySelectorAll(`input[name="${name}"]`)).find(x => x.value === String(val));
   if (el) el.checked = true;
 }
 const radioVal = (name, d) => (document.querySelector(`input[name="${name}"]:checked`) || {}).value || d;
@@ -2138,7 +2163,7 @@ async function loadPlaylist(id, hint) {
 }
 
 function playlistResults(items, attr) {
-  return items.map(p => `<li><button type="button" ${attr}="${p.id}" data-title="${esc(p.title)}" data-pic="${esc(p.picture_small || '')}">
+  return items.map(p => `<li><button type="button" ${attr}="${esc(p.id)}" data-title="${esc(p.title)}" data-pic="${esc(p.picture_small || '')}">
       ${p.picture_small ? `<img src="${esc(p.picture_small)}" alt="">` : '<img alt="">'}
       <span><span class="rt">${esc(p.title)}</span><span class="rs">${esc(t('songsCount', { n: p.nb_tracks || 0 }))}${p.user && p.user.name ? ' / ' + esc(p.user.name) : ''}</span></span></button></li>`).join('');
 }
@@ -2157,10 +2182,10 @@ async function searchPlaylists() {
 
 /* ---------- Family song lists (shared library in Firebase) ---------- */
 S.lists = {}; S.listsErr = false; S.libReturn = 'home'; S.ed = null; S.edRes = []; S.missing = []; S.edPl = null;
-db.ref('lists').on('value', snap => {
+authReady.then(() => db.ref('lists').on('value', snap => {
   S.lists = snap.val() || {}; S.listsErr = false;
   renderLibrary(); renderSetupLists();
-}, () => { S.listsErr = true; renderLibrary(); renderSetupLists(); });
+}, () => { S.listsErr = true; renderLibrary(); renderSetupLists(); }));
 
 function sortedLists() {
   return Object.keys(S.lists).map(id => Object.assign({ id }, S.lists[id]))
@@ -2284,7 +2309,7 @@ function renderEditorSongs() {
   const q = norm($('#ed-filter').value);
   const shown = q ? ed.tracks.filter(x => norm(x.t + ' ' + x.a + ' ' + heArtist(x)).includes(q)) : ed.tracks;
   $('#ed-songs').innerHTML = shown.slice().reverse().map(x => `<li><span class="si"><span class="st">${esc(x.t)}</span><span class="sa">${esc(showArtist(x))}</span></span>
-    <button type="button" class="mini" data-rm="${x.id}" aria-label="${esc(t('remove'))}">✕</button></li>`).join('');
+    <button type="button" class="mini" data-rm="${esc(x.id)}" aria-label="${esc(t('remove'))}">✕</button></li>`).join('');
   $('#ed-empty').classList.toggle('hidden', !(ed.loaded && !ed.tracks.length));
 }
 
@@ -2639,7 +2664,48 @@ async function newListFromFile(file) {
   } catch (e) { toast(t('permErr')); }
 }
 
+/* Rooms older than two days are deleted when someone opens a new room. A small
+   index (code and creation time only, no names) lets the game find them. */
+async function cleanupRooms() {
+  try {
+    const cutoff = now() - 2 * 24 * 3600 * 1000;
+    const snap = await db.ref('roomIndex').orderByValue().endAt(cutoff).limitToFirst(25).get();
+    const old = snap.val() || {};
+    for (const c of Object.keys(old)) {
+      try { await db.ref().update({ ['rooms/' + c]: null, ['roomIndex/' + c]: null }); } catch (e) {}
+    }
+  } catch (e) {}
+}
+
+/* A backup is a plain text file, one "Artist - Song" per line: the same format
+   "New list from a file" reads, so restoring is just importing it again. */
+function backupText(tracks) {
+  return tracks.filter(Boolean).map(x => (x.ah ? `${x.ah} (${x.a})` : x.a) + ' - ' + x.t).join('\n') + '\n';
+}
+function downloadText(name, text) {
+  const safe = String(name || 'list').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'list';
+  const url = URL.createObjectURL(new Blob(['\ufeff' + text], { type: 'text/plain;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = safe + '.txt';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+async function backupAllLists() {
+  await authReady;
+  const ls = sortedLists();
+  for (const l of ls) {
+    try {
+      const snap = await db.ref('listTracks/' + l.id).get();
+      const tracks = asArray(snap.val());
+      if (tracks.length) downloadText(l.name, backupText(tracks));
+    } catch (e) { toast(t('netErr')); return; }
+    await new Promise(r => setTimeout(r, 500));
+  }
+  if (ls.length) toast(t('backupDone'), true);
+}
+
 async function uniqueCode() {
+  await authReady;
   for (let i = 0; i < 40; i++) {
     const c = String(1000 + Math.floor(Math.random() * 9000));
     const s = await db.ref(`rooms/${c}/createdAt`).get();
@@ -2666,7 +2732,9 @@ async function saveSetup(btn) {
         hostId: me.pid, createdAt: SV, status: 'lobby', settings, tracks: S.pl.tracks,
         players: { [me.pid]: { name: me.name, score: 0, online: true, joinedAt: SV } }
       });
+      db.ref('roomIndex/' + code).set(SV).catch(() => {});
       enterRoom(code);
+      cleanupRooms();
     } else {
       await S.ref.update({ settings, tracks: S.pl.tracks, status: 'lobby', round: null, played: null, results: null, claps: null });
       S.editing = false;
@@ -2847,6 +2915,12 @@ $('#ed-delete').addEventListener('click', async () => {
   } catch (e) { toast(t('netErr')); }
 });
 $('#pl-peek-btn').addEventListener('click', togglePeek);
+$('#ed-backup').addEventListener('click', () => {
+  if (!S.ed || !S.ed.tracks.length) return;
+  downloadText(S.ed.name, backupText(S.ed.tracks));
+  toast(t('backupDone'), true);
+});
+$('#lib-backup').addEventListener('click', backupAllLists);
 $('#ed-play').addEventListener('click', () => {
   const ed = S.ed; if (!ed) return;
   if (!ed.tracks.length) { toast(t('listEmptyPick')); return; }
@@ -2923,7 +2997,7 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 /* ---------- New version check ----------
    When a newer version is uploaded, players get a small "Update" banner.
    Updating reloads the page and puts them straight back in their room. */
-const APP_VERSION = '2026-11-14e';
+const APP_VERSION = '2026-12-22a';
 $('#ver').textContent = 'Version ' + APP_VERSION;
 async function checkVersion() {
   if (location.protocol !== 'https:' && location.hostname !== 'localhost') return;
@@ -2943,7 +3017,7 @@ setInterval(checkVersion, 15 * 60 * 1000);
 checkVersion();
 try {
   const rj = sessionStorage.getItem('rab:rejoin');
-  if (rj) { sessionStorage.removeItem('rab:rejoin'); if (me.name) joinRoom(rj); }
+  if (rj) { sessionStorage.removeItem('rab:rejoin'); if (me.name) authReady.then(() => joinRoom(rj)); }
 } catch (e) {}
 })();
 </script>
